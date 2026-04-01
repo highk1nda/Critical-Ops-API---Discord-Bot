@@ -22,11 +22,12 @@ from config.constants import (
     MSG_PROFILE_NOT_FOUND,
 )
 from core.api import ProfileApiClient
-from core.stats import parse_profile
+from core.gap_collector import record_gap_id
+from core.profile import parse_profile
 from core.smurf import calculate_smurf_score
 from rendering.stats_card import render_stats_card
 from utils.executor import render_image_async
-from bot.profile import build_profile_embed, ProfileStatsView
+from bot.profile import build_minimal_embed, ProfileStatsView
 from bot.roles import build_status_embed, VerificationView, handle_reaction_add, handle_reaction_remove
 
 # ============================================================
@@ -121,10 +122,12 @@ async def search(interaction: discord.Interaction, name: str) -> None:
         await interaction.followup.send(MSG_PROFILE_NOT_FOUND)
         return
 
-    parsed_profile = parse_profile(raw_profile)
-    smurf_score = calculate_smurf_score(parsed_profile)
+    profile = parse_profile(raw_profile)
+    record_gap_id(profile)
+    smurf_score = calculate_smurf_score(profile)
+    metrics = profile.to_metrics_dict()
 
-    render_data = {**parsed_profile, "smurf_score": smurf_score, "username": name}
+    render_data = {**metrics, "smurf_score": smurf_score, "username": name}
     image = await render_image_async(render_stats_card, render_data)
 
     buf = io.BytesIO()
@@ -132,8 +135,8 @@ async def search(interaction: discord.Interaction, name: str) -> None:
     buf.seek(0)
     file = discord.File(buf, filename="stats.png")
 
-    embed = build_profile_embed(name, parsed_profile, smurf_score)
-    view = ProfileStatsView(name, parsed_profile, smurf_score)
+    embed = build_minimal_embed(name, profile)
+    view = ProfileStatsView(name, metrics, profile, smurf_score)
 
     await interaction.followup.send(embed=embed, file=file, view=view)
 
@@ -156,7 +159,11 @@ async def stop(interaction: discord.Interaction) -> None:
 
 @bot.event
 async def on_ready() -> None:
-    await bot.tree.sync()
+    try:
+        await bot.tree.sync()
+    except Exception:
+        logging.exception("Failed to sync command tree")
+
     print(f"Logged in as {bot.user}")
 
     channel = bot.get_channel(STATUS_CHANNEL_ID)

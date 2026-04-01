@@ -10,17 +10,31 @@ from config.constants import (
     SMURF_WEIGHT_KD,
     SMURF_WEIGHT_WINRATE,
 )
+from core.profile import Profile
 
 
-def calculate_smurf_score(parsed_profile: dict) -> float:
+def calculate_smurf_score(profile: Profile) -> float:
     """
-    Returns a 0–100 score estimating smurf likelihood.
-    Reads from the output of core.stats.parse_profile().
+    Returns a 0–100 score estimating smurf likelihood from a Profile object.
+    Ranked stats are aggregated only from seasons with actual ranked activity.
     """
-    kd: float = parsed_profile["ranked"]["kd"]
-    non_ranked_kills: int = parsed_profile["non_ranked"]["kills"]
-    ranked_games: int = parsed_profile["ranked"]["total_games"]
-    ranked_winrate: float = parsed_profile["ranked"]["winrate"]
+    ranked_k = ranked_d = ranked_w = ranked_l = 0
+    for s in profile.stats.seasonal_stats:
+        ms = s.ranked
+        if ms.matches > 0:
+            ranked_k += ms.k
+            ranked_d += ms.d
+            ranked_w += ms.w
+            ranked_l += ms.l
+
+    total_ranked = ranked_w + ranked_l
+    kd: float = round(ranked_k / ranked_d, 2) if ranked_d > 0 else float(ranked_k)
+    ranked_winrate: float = round((ranked_w / total_ranked) * 100, 2) if total_ranked > 0 else 0.0
+    ranked_games: int = total_ranked
+
+    lc = profile.lifetime_casual
+    lu = profile.lifetime_custom
+    non_ranked_kills: int = lc.k + lu.k
 
     if non_ranked_kills < SMURF_KILLS_LOW:
         f1 = 1.0

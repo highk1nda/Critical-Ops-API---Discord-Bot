@@ -6,3 +6,7 @@ discord.log
 .idea
 __pycache__/*
 packages/*
+core/gap_collector.py
+#This file contains sensitive information and should not be tracked by git. 
+#This data will be stored in a secure location and accessed by the application. 
+#This data improves year estimation logic and will be deleted afterwards.
