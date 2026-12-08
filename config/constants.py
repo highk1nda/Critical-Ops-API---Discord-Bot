@@ -18,8 +18,15 @@ ROLE_MAP = {
 # API
 # ============================================================
 
-API_URL = "https://1-60-0.prod.copsapi.criticalforce.fi/api/public/profile"
-API_TIMEOUT = 10
+# Public API v2 — needs a token (COPS_API_KEY in .env). Spec: {API_V2_URL}/openapi.json
+API_V2_URL      = "https://default.prod.copsapi.criticalforce.fi/api/public/v2"
+API_URL         = f"{API_V2_URL}/profile"
+SERVERS_API_URL = f"{API_V2_URL}/status/servers"
+# Old leaderboard endpoints still work without a token
+
+ELITE_LB_URL    = "https://default.prod.copsapi.criticalforce.fi/api/leaderboard/elite"
+CLAN_LB_URL     = "https://default.prod.copsapi.criticalforce.fi/api/leaderboard/clan"
+API_TIMEOUT = 5
 
 # ============================================================
 # Bot behavior
@@ -30,21 +37,7 @@ LOG_FILE = "discord.log"
 SYRNYK_RESPONSE_CHANCE = 0.10
 VIEW_TIMEOUT = 120
 
-# ============================================================
-# Smurf detection thresholds & weights
-# ============================================================
-
-SMURF_KILLS_LOW = 1000
-SMURF_KILLS_HIGH = 3000
-SMURF_GAMES_LOW = 300
-SMURF_GAMES_HIGH = 600
-SMURF_KD_THRESHOLD = 1.3
-SMURF_WINRATE_THRESHOLD = 65.0
-
-SMURF_WEIGHT_KILLS = 40
-SMURF_WEIGHT_GAMES = 30
-SMURF_WEIGHT_KD = 20
-SMURF_WEIGHT_WINRATE = 10
+# Smurf / rank / performance / playtime thresholds → config/thresholds.py
 
 # ============================================================
 # Status embed

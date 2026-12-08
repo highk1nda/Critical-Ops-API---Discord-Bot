@@ -10,3 +10,17 @@ core/gap_collector.py
 #This file contains sensitive information and should not be tracked by git. 
 #This data will be stored in a secure location and accessed by the application. 
 #This data improves year estimation logic and will be deleted afterwards.
+
+# local / generated (added for clean clones)
+__pycache__/
+*.pyc
+.local/
+.cache/
+.claude/
+*.log
+# Google sign-in link for the YouTube setup
+youtube_auth_url.txt
+# raw player data dumps
+dump_*/
+# saved Critical Ops web pages (reference only, not ours)
+c-ops-website-pages-inhtml/

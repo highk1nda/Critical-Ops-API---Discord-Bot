@@ -1,0 +1,12 @@
+discord.py==2.6.4
+aiohttp==3.13.3
+pillow==12.1.1
+numpy==2.4.2
+python-dotenv==1.2.1
+supabase>=2.0.0
+pilmoji>=2.0.5
+pytchat>=0.5.5
+google-api-python-client>=2.0.0
+google-auth-oauthlib>=1.0.0
+google-auth>=2.0.0
+tzdata>=2024.1

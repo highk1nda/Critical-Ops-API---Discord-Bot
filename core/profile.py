@@ -16,7 +16,9 @@ from core.performance import (
     calculate_performance_score,
     classify_performance_tier,
     classify_player_role,
+    generate_performance_reasoning,
 )
+from core.playtime import estimate_playtime
 
 
 # ---------------------------------------------------------------------------
@@ -311,12 +313,15 @@ class Profile:
             seasonal_data              list[dict]  — per-season {season, kd, games}
         """
         ranked_k = ranked_d = ranked_a = ranked_w = ranked_l = 0
+        cas_k = cas_d = cas_a = cas_w = cas_l = 0
+        cus_k = cus_d = cus_a = 0
         current_ms: ModeStats | None = None
         current_season_num = -1
         season_game_counts: list[tuple[int, int]] = []
         seasonal_data: list[dict] = []
         season_kdas: list[float] = []       # per-season KDA for consistency metric
 
+        # Single pass: aggregate ranked, casual, and custom simultaneously
         for s in sorted(self.stats.seasonal_stats, key=lambda x: x.season):
             ms = s.ranked
             if ms.matches > 0:
@@ -336,13 +341,23 @@ class Profile:
                     current_season_num = s.season
                     current_ms = ms
 
+            cs = s.casual
+            cas_k += cs.k; cas_d += cs.d; cas_a += cs.a
+            cas_w += cs.w; cas_l += cs.l
+
+            cu = s.custom
+            cus_k += cu.k; cus_d += cu.d; cus_a += cu.a
+
         cur = current_ms or ModeStats(0, 0, 0, 0, 0)
         total_ranked = ranked_w + ranked_l
 
-        lc = self.lifetime_casual
-        lu = self.lifetime_custom
-        nr_k = lc.k + lu.k
-        nr_d = lc.d + lu.d
+        nr_k = cas_k + cus_k
+        nr_d = cas_d + cus_d
+
+        playtime = estimate_playtime(
+            ranked_games   = total_ranked,
+            ranked_winrate = ranked_w / total_ranked if total_ranked > 0 else 0.0,
+        )
 
         most_played: dict | None = None
         if season_game_counts and total_ranked > 0:
@@ -355,10 +370,12 @@ class Profile:
         ranked_kd = _kd(ranked_k, ranked_d)
         ranked_wr = _wr(ranked_w, total_ranked)
         performance_score = calculate_performance_score(
-            ranked_k, ranked_d, ranked_a, ranked_w, ranked_l, season_kdas
+            ranked_k, ranked_d, ranked_a, ranked_w, ranked_l, season_kdas,
+            mmr=self.stats.ranked.mmr,
         )
-        performance_tier  = classify_performance_tier(performance_score)
-        player_role       = classify_player_role(ranked_k, ranked_d, ranked_a, total_ranked)
+        performance_tier      = classify_performance_tier(performance_score)
+        player_role           = classify_player_role(ranked_k, ranked_d, ranked_a, total_ranked, season_kdas, mmr=self.stats.ranked.mmr)
+        performance_reasoning = generate_performance_reasoning(ranked_k, ranked_d, ranked_a, ranked_w, ranked_l, season_kdas)
 
         return {
             "clan":           self.clan.basicInfo.name if self.clan else "Unknown",
@@ -396,13 +413,30 @@ class Profile:
                 "deaths": nr_d,
                 "kd":     _kd(nr_k, nr_d),
             },
+            "casual": {
+                "kills":  cas_k,
+                "deaths": cas_d,
+                "assists": cas_a,
+                "wins":   cas_w,
+                "losses": cas_l,
+                "kd":     _kd(cas_k, cas_d),
+            },
+            "custom": {
+                "kills":  cus_k,
+                "deaths": cus_d,
+                "assists": cus_a,
+                "kd":     _kd(cus_k, cus_d),
+            },
             "most_played_season": most_played,
             "creation_year":      self.basicInfo.creation_year,
-            "performance_score":  performance_score,
-            "performance_tier":   performance_tier,
-            "player_role":        player_role,
+            "performance_score":     performance_score,
+            "performance_tier":      performance_tier,
+            "performance_reasoning": performance_reasoning,
+            "player_role":           player_role,
             "seasonal_data":      seasonal_data,
-            "mmr":                self.stats.ranked.mmr,
+            "mmr":                  self.stats.ranked.mmr,
+            "leaderboard_position":    self.stats.ranked.global_position or self.stats.leaderboard_data.position,
+            "playtime":             playtime,
         }
 
 
@@ -428,6 +462,19 @@ def parse_profile(raw: dict) -> Profile:
     into a typed Profile dataclass.
     """
     bi = raw["basicInfo"]
+
+    # Compute first_any_kill_season up-front from raw so BasicInfo can use it.
+    _first_kill_season: int | None = None
+    for _s in raw["stats"]["seasonal_stats"]:
+        _r, _c = _s["ranked"], _s["casual"]
+        _cl    = _s.get("custom_lobbies", {})
+        _cu    = _s["custom"]
+        _total = _r.get("k", 0) + _c.get("k", 0) + _cu.get("k", 0) + _cl.get("k", 0)
+        if _total > 0:
+            sn = _s["season"]
+            if _first_kill_season is None or sn < _first_kill_season:
+                _first_kill_season = sn
+
     basic_info = BasicInfo(
         userID=bi["userID"],
         name=bi["name"],
@@ -439,7 +486,7 @@ def parse_profile(raw: dict) -> Profile:
             next_level_xp=bi["playerLevel"]["next_level_xp"],
         ),
         lastSeenTime=bi.get("lastSeenTime", ""),
-        year_info=account_year.analyze(bi["userID"]),
+        year_info=account_year.analyze(bi["userID"], first_season=_first_kill_season),
     )
 
     us = raw["userSettings"]
@@ -499,7 +546,9 @@ def parse_profile(raw: dict) -> Profile:
             name=raw_clan["basicInfo"]["name"],
             tag=raw_clan["basicInfo"]["tag"],
         ),
-        id=raw_clan["id"],
+        # The API used to put "id" on the clan object itself; it now lives
+        # under basicInfo. Accept either shape.
+        id=raw_clan.get("id", raw_clan["basicInfo"].get("id")),
         memberRank=raw_clan["memberRank"],
     ) if raw_clan else None
 
