@@ -25,7 +25,11 @@ from config.constants import (
 )
 from core.api import ProfileApiClient
 from core.account_year import calibrate_from_anchors
-from core.gap_collector import record_gap_id
+try:  # local-only helper (gitignored), so a fresh clone runs without it
+    from core.gap_collector import record_gap_id
+except ImportError:
+    def record_gap_id(profile) -> bool:
+        return False
 from core.profile import parse_profile
 from core.smurf import calculate_smurf_score
 from rendering.stats_card import render_stats_card
