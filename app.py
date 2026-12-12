@@ -68,12 +68,14 @@ class _MaskPIIFilter(logging.Filter):
     _ID_RE = _re.compile(r'\b\d{17,19}\b')
 
     def filter(self, record: logging.LogRecord) -> bool:
-        record.msg = self._ID_RE.sub('***', str(record.msg))
-        if record.args:
-            record.args = tuple(
-                self._ID_RE.sub('***', str(a)) if isinstance(a, (str, int)) else a
-                for a in record.args
-            )
+        # Build the finished message first, then mask it. Turning the args into
+        # strings broke every "%d" log line ("real number is required, not str").
+        try:
+            message = record.getMessage()
+        except (TypeError, ValueError):
+            message = f"{record.msg} {record.args!r}"
+        record.msg = self._ID_RE.sub('***', message)
+        record.args = None
         return True
 
 handler = logging.FileHandler(filename=LOG_FILE, encoding="utf-8", mode="w")
