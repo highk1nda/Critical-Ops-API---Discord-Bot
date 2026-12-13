@@ -2,7 +2,7 @@ import asyncio
 import copy
 import logging
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 
 import aiohttp
 
@@ -27,6 +27,11 @@ _CACHE_MAX = 2000
 # before/after check. /link asks fresh (fresh=True).
 _PROFILE_TTL = 120
 _LOW_LEFT = 2      # calls left this minute at which the bot waits for the reset
+# Hard cap: the token allows 60 calls/min; the app API on the same server never makes more than
+# 45 in any 60 s (server/app/limiter.py). The bot keeps to the other 15, also in any 60 s (not per
+# clock minute), so the two together can never go over 60.
+BOT_PER_MIN = 15
+_WINDOW = 60.0
 _MAX_WAIT = 5.0    # seconds a command may wait for the reset
 
 
@@ -118,6 +123,8 @@ class ProfileApiClient:
         self._inflight: dict[str, asyncio.Future] = {}
         self._left: int | None = None   # X-RateLimit-Remaining of the last answer (app calls included)
         self._reset_at = 0.0            # X-RateLimit-Reset (unix time)
+        self._calls: deque[float] = deque()  # when each of the last 60 s of calls was made
+        self._slot_lock = asyncio.Lock()
 
     def _switch_to_backup(self) -> bool:
         """Failover ONLY for a rejected key (401: revoked/deleted/invalid).
@@ -254,6 +261,24 @@ class ProfileApiClient:
                 fut.set_result(data)
         return copy.deepcopy(data)
 
+    async def _take_slot(self) -> bool:
+        """One of BOT_PER_MIN calls in the last 60 s. Waits up to _MAX_WAIT for a free one.
+        → False when none frees up in time (the call is not made)."""
+        async with self._slot_lock:
+            while True:
+                now = time.monotonic()
+                while self._calls and now - self._calls[0] >= _WINDOW:
+                    self._calls.popleft()
+                if len(self._calls) < BOT_PER_MIN:
+                    self._calls.append(now)
+                    return True
+                wait = self._calls[0] + _WINDOW - now
+                if wait > _MAX_WAIT:
+                    logger.warning("rate limit: bot used its %d C-Ops calls of the last 60 s; call skipped",
+                                   BOT_PER_MIN)
+                    return False
+                await asyncio.sleep(wait)
+
     async def _wait_for_quota(self) -> None:
         if self._left is None or self._left > _LOW_LEFT:
             return
@@ -282,6 +307,8 @@ class ProfileApiClient:
 
         for attempt in range(1, _MAX_RETRIES + 1):
             await self._wait_for_quota()
+            if not await self._take_slot():
+                return None
             try:
                 async with self._session.get(url, params=params, headers=self._headers,
                                              timeout=timeout) as resp:
