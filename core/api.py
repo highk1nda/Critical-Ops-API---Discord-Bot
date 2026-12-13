@@ -1,5 +1,8 @@
 import asyncio
+import copy
 import logging
+import time
+from collections import OrderedDict
 
 import aiohttp
 
@@ -10,6 +13,16 @@ logger = logging.getLogger(__name__)
 
 _MAX_RETRIES = 2
 _RETRY_BASE_DELAY = 0.5  # seconds; doubles on each attempt
+
+# The token's 60 calls/min are shared with the app API on the same server (it takes at most 45).
+# So: answers are reused for a short time, the same call made twice at once goes out once, and
+# when C-Ops says the minute is nearly used up the bot waits for the reset (up to _MAX_WAIT s)
+# instead of running into 429s.
+_CACHE_TTL = {"/profile": 30, "/matches/player": 60, "/matches/fetch": 3600, "/stats/weapons": 60,
+              "/status/servers": 30, "/leaderboards": 300}
+_CACHE_MAX = 2000
+_LOW_LEFT = 2      # calls left this minute at which the bot waits for the reset
+_MAX_WAIT = 5.0    # seconds a command may wait for the reset
 
 
 # ---------------------------------------------------------------------------
@@ -95,6 +108,10 @@ class ProfileApiClient:
         if not key:
             logger.error("No COPS_API_KEY in .env - v2 API calls will fail with 401")
         self._headers = {"Authorization": f"Bearer {key}"} if key else {}
+        self._cache: OrderedDict[str, tuple[float, object]] = OrderedDict()
+        self._inflight: dict[str, asyncio.Future] = {}
+        self._left: int | None = None   # X-RateLimit-Remaining of the last answer (app calls included)
+        self._reset_at = 0.0            # X-RateLimit-Reset (unix time)
 
     def _switch_to_backup(self) -> bool:
         """Failover ONLY for a rejected key (401: revoked/deleted/invalid).
@@ -114,8 +131,9 @@ class ProfileApiClient:
         data = await self._get_v2("/profile", {"ids": str(player_id)})
         return _v2_profile_to_legacy(data[0]) if isinstance(data, list) and data else None
 
-    async def fetch_profile(self, username: str) -> dict | None:
-        data = await self._get_v2("/profile", {"usernames": username})
+    async def fetch_profile(self, username: str, fresh: bool = False) -> dict | None:
+        """fresh: skip the 30 s cache (the /link emblem check must see the change)."""
+        data = await self._get_v2("/profile", {"usernames": username}, fresh=fresh)
         return _v2_profile_to_legacy(data[0]) if isinstance(data, list) and data else None
 
     async def fetch_profiles(self, usernames: list[str]) -> list[dict]:
@@ -173,15 +191,65 @@ class ProfileApiClient:
             logger.exception("%s failed", label)
             return None
 
-    async def _get_v2(self, path: str, params: dict | None):
+    async def _get_v2(self, path: str, params: dict | None, fresh: bool = False):
+        """Cached GET on the v2 API; callers get their own copy of the answer."""
+        key = path + "?" + "&".join(f"{k}={v}" for k, v in sorted((params or {}).items()))
+        hit = None if fresh else self._cache.get(key)
+        if hit and hit[0] > time.monotonic():
+            return copy.deepcopy(hit[1])
+        pending = None if fresh else self._inflight.get(key)
+        if pending is not None:
+            return copy.deepcopy(await asyncio.shield(pending))
+        fut = asyncio.get_running_loop().create_future()
+        if not fresh:
+            self._inflight[key] = fut
+        data = None
+        try:
+            data = await self._get_v2_uncached(path, params)
+            if data is not None and path in _CACHE_TTL:
+                self._cache[key] = (time.monotonic() + _CACHE_TTL[path], data)
+                self._cache.move_to_end(key)
+                while len(self._cache) > _CACHE_MAX:
+                    self._cache.popitem(last=False)
+        finally:
+            if self._inflight.get(key) is fut:
+                self._inflight.pop(key, None)
+            if not fut.done():
+                fut.set_result(data)
+        return copy.deepcopy(data)
+
+    async def _wait_for_quota(self) -> None:
+        if self._left is None or self._left > _LOW_LEFT:
+            return
+        wait = self._reset_at - time.time()
+        if wait <= 0:
+            self._left = None
+            return
+        if wait <= _MAX_WAIT:
+            logger.info("v2: %d calls left this minute; waiting %.1fs for the reset", self._left, wait)
+            await asyncio.sleep(wait)
+            self._left = None
+
+    def _read_quota(self, headers) -> None:
+        left = headers.get("X-RateLimit-Remaining", "")
+        if left.isdigit():
+            self._left = int(left)
+            try:
+                self._reset_at = float(headers.get("X-RateLimit-Reset") or 0) or (time.time() // 60 + 1) * 60
+            except ValueError:
+                self._reset_at = (time.time() // 60 + 1) * 60
+
+    async def _get_v2_uncached(self, path: str, params: dict | None):
         """GET on the v2 API with auth, retries on timeouts/5xx, and 429 handling."""
         url = API_V2_URL + path
         timeout = aiohttp.ClientTimeout(total=API_TIMEOUT)
 
         for attempt in range(1, _MAX_RETRIES + 1):
+            await self._wait_for_quota()
             try:
                 async with self._session.get(url, params=params, headers=self._headers,
                                              timeout=timeout) as resp:
+                    self._read_quota(resp.headers)
                     left = resp.headers.get("X-RateLimit-Remaining", "")
                     if left.isdigit() and int(left) < 5:
                         logger.warning("v2 rate limit low: %s requests left this minute", left)

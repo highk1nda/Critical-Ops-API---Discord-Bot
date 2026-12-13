@@ -48,7 +48,7 @@ async def _verify_ownership(
     Returns the verified raw profile dict, or None if verification failed/errored.
     The caller is responsible for sending the initial defer.
     """
-    raw = await api_client.fetch_profile(ign)
+    raw = await api_client.fetch_profile(ign, fresh=True)  # the emblem it starts from must be current
     if not raw:
         await interaction.followup.send(
             embed=discord.Embed(
@@ -100,7 +100,7 @@ async def _verify_ownership(
 
     await asyncio.sleep(VERIFY_WINDOW)
 
-    raw_after = await api_client.fetch_profile(exact_name)
+    raw_after = await api_client.fetch_profile(exact_name, fresh=True)  # never the cached one
     if not raw_after:
         await interaction.followup.send(
             embed=discord.Embed(

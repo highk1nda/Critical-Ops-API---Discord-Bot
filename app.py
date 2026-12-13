@@ -78,8 +78,19 @@ class _MaskPIIFilter(logging.Filter):
         record.args = None
         return True
 
-handler = logging.FileHandler(filename=LOG_FILE, encoding="utf-8", mode="w")
-logging.getLogger().addFilter(_MaskPIIFilter())
+# The log is kept across restarts (it was rewritten on every start, so a crash left no trace)
+# and also printed: the Vaxon launcher reads the bot's output and DMs the owner on errors, so
+# every line carries its level. The ID mask sits on the handlers: a filter on the root logger
+# only sees records logged on the root logger itself, not the ones from db.store, core.api, discord.*.
+from logging.handlers import RotatingFileHandler
+import sys as _sys
+
+_LOG_FORMAT = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s", "%Y-%m-%d %H:%M:%S")
+handler = RotatingFileHandler(filename=LOG_FILE, encoding="utf-8", maxBytes=5_000_000, backupCount=3)
+console = logging.StreamHandler(_sys.stdout)
+for _h in (handler, console):
+    _h.setFormatter(_LOG_FORMAT)
+    _h.addFilter(_MaskPIIFilter())
 
 # =-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=
 # INTENTS
@@ -1032,7 +1043,7 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    logging.basicConfig(handlers=[handler], level=logging.INFO)
+    logging.basicConfig(handlers=[handler, console], level=logging.INFO)
 
     try:
         asyncio.run(main())
