@@ -108,7 +108,15 @@ intents.members = True
 class Bot(commands.Bot):
 
     def __init__(self) -> None:
-        super().__init__(command_prefix=COMMAND_PREFIX, intents=intents)
+        super().__init__(
+            command_prefix=COMMAND_PREFIX,
+            intents=intents,
+            # Slash commands work everywhere: servers, DMs with the bot, and (once the bot is
+            # added to a Discord account, not only a server) group chats and other people's DMs.
+            # Server-admin commands below opt out with _SERVER_ONLY.
+            allowed_contexts=discord.app_commands.AppCommandContext(guild=True, dm_channel=True, private_channel=True),
+            allowed_installs=discord.app_commands.AppInstallationType(guild=True, user=True),
+        )
         self._http_session: aiohttp.ClientSession | None = None
         self.api_client: ProfileApiClient | None = None
 
@@ -143,6 +151,12 @@ class Bot(commands.Bot):
 
 
 bot = Bot()
+
+
+def _SERVER_ONLY(cmd):
+    """Only in servers that added the bot: these commands manage roles, channels or tickets."""
+    cmd = discord.app_commands.allowed_contexts(guilds=True, dms=False, private_channels=False)(cmd)
+    return discord.app_commands.allowed_installs(guilds=True, users=False)(cmd)
 
 
 # =-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=
@@ -833,11 +847,13 @@ async def party(interaction: discord.Interaction, players: str) -> None:
     await interaction.followup.send(embed=build_partyup_embed(result), view=PartyUpCopyView(names))
 
 
+@_SERVER_ONLY
 @bot.tree.command(name="report", description="Open a private report ticket")
 async def report(interaction: discord.Interaction) -> None:
     await handle_report(interaction)
 
 
+@_SERVER_ONLY
 @bot.tree.command(name="-setup-report-panel", description="Post the admin report panel in this channel (run once)")
 async def setup_report_panel(interaction: discord.Interaction) -> None:
     await handle_setup_report_panel(interaction)
@@ -866,6 +882,7 @@ async def help_command(interaction: discord.Interaction) -> None:
         await interaction.followup.send(f"⚠️ `{type(exc).__name__}: {exc}`", ephemeral=True)
 
 
+@_SERVER_ONLY
 @bot.tree.command(name="-set-auto-role", description="Set a role to assign automatically to every new member")
 @discord.app_commands.describe(role="Role to assign on join, or leave empty to disable")
 @discord.app_commands.default_permissions(administrator=True)
@@ -882,6 +899,7 @@ async def set_auto_role(interaction: discord.Interaction, role: discord.Role | N
 _ROLE_OWNER  = 1138551138317258813
 _VALID_ROLES = {"default", "ukry", "privileged"}
 
+@_SERVER_ONLY
 @bot.tree.command(name="-setrole", description="Assign a bot role to a user")
 @discord.app_commands.describe(user="Discord user to assign the role to", role="Role: default | ukry | privileged")
 async def setrole(interaction: discord.Interaction, user: discord.Member, role: str) -> None:
